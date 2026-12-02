@@ -5,4 +5,4 @@ process.kill = () => {
   throw error
 }
 
-require('../../killport.js')
+require('../../killport.js').cli()

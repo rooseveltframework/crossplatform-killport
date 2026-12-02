@@ -4,7 +4,7 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false # show all CI failures rather than stopping CI on first failure
+      fail-fast: false # show all CI failures
       matrix:
         node-version: [22.x, 24.x, 26.x]
         os: [ubuntu-latest, macos-latest, windows-latest]
