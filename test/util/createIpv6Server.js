@@ -8,4 +8,5 @@ server.once('error', (err) => {
 })
 server.once('listening', () => { console.log(`IPv6 server is listening on port ${port}`) })
 
-server.listen(port, '::')
+// ipv6Only lets this share the port with an ipv4 server
+server.listen({ port, host: '::', ipv6Only: true })
