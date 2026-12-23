@@ -1,7 +1,7 @@
 {
   "name": "crossplatform-killport",
   "description": "💀 Kill the process running on a given port in any operating system.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Roosevelt Framework Team <rooseveltframework@gmail.com>",
   "contributors": [
     {
