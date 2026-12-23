@@ -1,5 +1,6 @@
 // runs killport as if on german windows with sample netstat output and prints the PIDs it tries to kill
 const childProcess = require('node:child_process')
+const path = require('node:path')
 const port = process.argv[2]
 
 Object.defineProperty(process, 'platform', { value: 'win32' })
@@ -18,11 +19,11 @@ const sample = [
   ''
 ].join('\r\n')
 
-// the first lookup finds the processes and later ones find nothing
+// the first lookup finds the processes and later ones find nothing. netstat has to be run by its full path
 let calls = 0
-childProcess.spawnSync = (command) => {
-  if (command !== 'netstat') throw new Error(`unexpected command: ${command}`)
-  return { stdout: calls++ === 0 ? sample : '' }
+childProcess.execFile = (command, args, options, callback) => {
+  if (!path.win32.isAbsolute(command) || path.win32.basename(command).toLowerCase() !== 'netstat.exe') throw new Error(`unexpected command: ${command}`)
+  callback(null, calls++ === 0 ? sample : '', '')
 }
 process.kill = (pid) => console.log(`signalled ${pid}`)
 

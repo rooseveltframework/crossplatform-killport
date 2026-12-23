@@ -1,3 +1,16 @@
+## 1.1.1
+
+- Added a `free` property to the result of the Node.js API, which says whether the port is free afterwards.
+- Fixed killport killing every process it could see on systems with BusyBox's `lsof`, such as Alpine Linux. It now falls back to `ss` there, or asks you to install the full version of `lsof`.
+- Fixed killport reporting that no process was found and exiting with code `0` when the port is in use by a process it cannot see, such as one owned by another user. It now says the port is in use and exits with code `1`.
+- Fixed the Node.js API waiting forever when given a `timeout` that is not a number. It now accepts strings of digits and rejects anything else with a `RangeError`.
+- Fixed the Node.js API blocking the event loop while it looks up processes.
+- Fixed killport hanging if `lsof`, `ss` or `netstat` stops responding. It now gives up on them after 30 seconds.
+- Fixed process lookups failing on Windows systems with many open connections.
+- Fixed killport running a program named `netstat` from the current directory on Windows instead of the system's own.
+- Fixed the message about a process still listening after the timeout understating how long killport waited in `--graceful` mode.
+- Updated dependencies.
+
 ## 1.1.0
 
 - Added `--graceful` flag to send `SIGTERM` before resorting to `SIGKILL`.
@@ -21,7 +34,7 @@
 - Added ability to supply the port number before the `--silent` flag as well as after it.
 - Fixed a crash that occurred when a port number outside of the valid 1-65535 range was supplied.
 - Fixed a bug on Windows that prevented processes listening on addresses other than `0.0.0.0`, such as IPv6 addresses, from being killed.
-- Fixed a bug causing duplicate PIDs reported for the same port to killed more than once.
+- Fixed a bug causing duplicate PIDs reported for the same port to be killed more than once.
 - Updated dependencies.
 
 ## 1.0.3

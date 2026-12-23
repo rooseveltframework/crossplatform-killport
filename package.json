@@ -1,6 +1,7 @@
 {
   "name": "crossplatform-killport",
-  "description": "💀 Kill the process running on a given port in any operating system. ",
+  "description": "💀 Kill the process running on a given port in any operating system.",
+  "version": "1.1.0",
   "author": "Roosevelt Framework Team <rooseveltframework@gmail.com>",
   "contributors": [
     {
@@ -8,18 +9,34 @@
       "url": "https://github.com/rooseveltframework/crossplatform-killport/graphs/contributors"
     }
   ],
-  "version": "1.1.0",
-  "files": [
-    "killport.js",
-    "*.md"
-  ],
-  "homepage": "https://rooseveltframework.org/docs/crossplatform-killport/latest",
   "license": "CC-BY-4.0",
+  "homepage": "https://rooseveltframework.org/docs/crossplatform-killport/latest",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rooseveltframework/crossplatform-killport.git"
+  },
+  "funding": "https://www.paypal.com/donate/?hosted_button_id=2L2X8GRXZCGJ6",
+  "keywords": [
+    "kill",
+    "port",
+    "crossplatform",
+    "process",
+    "killport",
+    "kill port",
+    "port in use",
+    "windows",
+    "macos",
+    "linux",
+    "cli"
+  ],
   "main": "killport.js",
   "bin": {
     "killport": "killport.js"
   },
-  "readmeFilename": "README.md",
+  "files": [
+    "killport.js",
+    "*.md"
+  ],
   "engines": {
     "node": ">=22.0.0"
   },
@@ -27,20 +44,9 @@
     "standard": "17.1.2"
   },
   "scripts": {
-    "coverage": "node -e \"require('node:fs').mkdirSync('coverage', { recursive: true })\" && node --test --experimental-test-coverage --test-coverage-include=killport.js --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info test/test.js",
     "lint": "standard",
     "lint-fix": "standard --fix",
-    "test": "node --test test/test.js"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git://github.com/rooseveltframework/crossplatform-killport.git"
-  },
-  "keywords": [
-    "kill",
-    "port",
-    "crossplatform",
-    "process"
-  ],
-  "funding": "https://www.paypal.com/donate/?hosted_button_id=2L2X8GRXZCGJ6"
+    "test": "node --test --test-timeout=30000 test/test.js",
+    "coverage": "node -e \"require('node:fs').mkdirSync('coverage', { recursive: true })\" && node --test --test-timeout=30000 --experimental-test-coverage --test-coverage-include=killport.js --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info test/test.js"
+  }
 }

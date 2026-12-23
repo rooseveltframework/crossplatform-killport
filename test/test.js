@@ -137,13 +137,6 @@ describe('reporting', () => {
     assert.ok(stdout.includes(`No process found listening on port ${port}`), 'Free port was not reported')
     assert.equal(status, 0)
   })
-
-  it('should log that no process was found when the lookup comes back empty', async () => {
-    await startFixture('createIpv4Server.js', port)
-    const { stdout } = runKillport([port], { script: fixture('noProcessFound.js') })
-
-    assert.ok(stdout.includes(`No process found listening on port ${port}`), `Process was found running on port ${port}`)
-  })
 })
 
 describe('errors', () => {
@@ -172,12 +165,35 @@ describe('errors', () => {
     }
   })
 
-  it('should fail when the tools for finding the process are missing', async () => {
+  it('should fail when the tools for finding the process are missing', { skip: process.platform === 'win32' }, async () => {
     await startFixture('createIpv4Server.js', port)
-    // with a bogus PATH, killport cannot find lsof, ss or netstat to look the process up
+    // with a bogus PATH, killport cannot find lsof or ss to look the process up. windows finds netstat by its full path
     const { stderr, status } = runKillport([port], { env: envWithPath() })
 
     assert.ok(stderr.includes(`Error finding process on port ${port}`), 'No error thrown when attempting to close port')
+    assert.equal(status, 1)
+  })
+
+  it('should fail when the lookup times out', () => {
+    const { stderr, status } = runKillport([port], { script: fixture('lookupTimesOut.js') })
+
+    assert.ok(stderr.includes('timed out after 30000 ms'), 'The timeout was not reported')
+    assert.equal(status, 1)
+  })
+
+  it('should refuse to use an lsof that ignores its options, such as the one in busybox', { skip: process.platform === 'win32' }, () => {
+    const { stdout, stderr, status } = runKillport([port], { script: fixture('busyboxLsof.js') })
+
+    assert.ok(!stdout.includes('signalled'), 'Processes listed by an incompatible lsof were signalled')
+    assert.ok(stderr.includes('please install the full version of lsof'), 'The incompatible lsof was not reported')
+    assert.equal(status, 1)
+  })
+
+  it('should fail when the port is in use by a process it cannot see', { skip: process.platform === 'win32' }, async () => {
+    await startFixture('createIpv4Server.js', port)
+    const { stderr, status } = runKillport([port], { script: fixture('noProcessFound.js') })
+
+    assert.ok(stderr.includes(`Port ${port} is in use, but killport cannot see which process is using it`), 'The process killport cannot see was not reported')
     assert.equal(status, 1)
   })
 
@@ -200,10 +216,13 @@ describe('errors', () => {
 
   it('should fail when the process is still listening after the timeout', async () => {
     await startFixture('createIpv4Server.js', port)
-    const { stderr, status } = runKillport([port, '--timeout', '300'], { script: fixture('processKeepsRunning.js') })
+    // graceful mode waits once after SIGTERM and again after SIGKILL
+    for (const [flags, waited] of [[[], 300], [['--graceful'], 600]]) {
+      const { stderr, status } = runKillport([port, '--timeout', '300', ...flags], { script: fixture('processKeepsRunning.js') })
 
-    assert.ok(stderr.includes(`still listening on port ${port}`), 'Surviving process was not reported')
-    assert.equal(status, 1)
+      assert.ok(stderr.includes(`still listening on port ${port} after waiting ${waited} ms`), `Surviving process was not reported with flags: ${flags.join(' ')}`)
+      assert.equal(status, 1)
+    }
   })
 })
 
@@ -220,16 +239,30 @@ describe('node api', () => {
     const server = await startFixture('createIpv4Server.js', port)
     const result = await killport(port)
 
-    assert.deepEqual(result, { port, pids: [server.pid], killed: [server.pid], failed: [], stillRunning: [] })
+    assert.deepEqual(result, { port, pids: [server.pid], killed: [server.pid], failed: [], stillRunning: [], free: true })
     assert.equal(await checkPort(port), false, `Port ${port} is still in use`)
   })
 
   it('should resolve with no PIDs when nothing is listening', async () => {
-    assert.deepEqual((await killport(String(port))).pids, [])
+    assert.deepEqual(await killport(String(port)), { port, pids: [], killed: [], failed: [], stillRunning: [], free: true })
   })
 
   it('should reject an invalid port', async () => {
     await assert.rejects(killport(0), RangeError)
     await assert.rejects(killport('8080.0'), RangeError)
+  })
+
+  it('should reject an invalid timeout', async () => {
+    for (const timeout of [-1, NaN, Infinity, '1.5', 'soon', null]) {
+      await assert.rejects(killport(port, { timeout }), RangeError, `${timeout} was accepted as a timeout`)
+    }
+  })
+
+  it('should accept a timeout given as a string of digits', async () => {
+    const server = await startFixture('createStubbornServer.js', port)
+    const result = await killport(port, { graceful: true, timeout: '300' })
+
+    assert.deepEqual(result.killed, [server.pid])
+    assert.equal(await checkPort(port), false, `Port ${port} is still in use`)
   })
 })
