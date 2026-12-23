@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 
-const { spawnSync } = require('node:child_process')
+const { execFile } = require('node:child_process')
+const fs = require('node:fs/promises')
+const path = require('node:path')
 const { setTimeout: sleep } = require('node:timers/promises')
 const pkg = require('./package.json')
 
 const DEFAULT_TIMEOUT = 5000
 const POLL_INTERVAL = 100
+const LOOKUP_TIMEOUT = 30000
 
 const usage = `Usage: killport <port> [options]
 
@@ -14,8 +17,9 @@ Kill the process listening on the given TCP port.
 Options:
   --graceful       ask the process to exit (SIGTERM) and only force it (SIGKILL)
                    if it is still running once the timeout has passed
-  --timeout <ms>   how long to wait for the port to be released (default: ${DEFAULT_TIMEOUT})
-  --silent         print nothing
+  --timeout <ms>   how long to wait for the port to be released after each signal
+                   (default: ${DEFAULT_TIMEOUT})
+  --silent         print nothing except usage errors
   -v, --version    print the version number
   -h, --help       print this help`
 
@@ -26,8 +30,19 @@ function parsePort (value) {
   return port >= 1 && port <= 65535 ? port : null
 }
 
+// returns the timeout in milliseconds, or null if it is not a finite number from 0 up. strings must be plain whole numbers
+function parseTimeout (value) {
+  const timeout = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+  return typeof timeout === 'number' && timeout >= 0 && timeout < Infinity ? timeout : null
+}
+
+// runs a command and resolves with its output, plus an error if it could not run or did not finish in time. a nonzero exit code is not an error because lsof exits with 1 when it finds nothing
 function run (command, args) {
-  return spawnSync(command, args, { encoding: 'utf8', shell: false, windowsHide: true })
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: 'utf8', maxBuffer: Infinity, timeout: LOOKUP_TIMEOUT, windowsHide: true }, (error, stdout) => {
+      resolve({ error: error && typeof error.code !== 'number' ? error : undefined, stdout })
+    })
+  })
 }
 
 // collects the valid PIDs in a list of strings, leaving out this process
@@ -52,30 +67,60 @@ function parseNetstat (output, port) {
 }
 
 // finds the PIDs of the processes listening on the given TCP port
-function findPidsOnPort (port) {
+async function findPidsOnPort (port) {
   if (process.platform === 'win32') {
-    const result = run('netstat', ['-ano'])
-    if (result.error) throw lookupError('netstat', result.error)
-    return parseNetstat(result.stdout || '', port)
+    // windows looks for programs in the current directory before the PATH, so netstat is run by its full path
+    const netstat = await run(path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'netstat.exe'), ['-ano'])
+    if (netstat.error) throw lookupError('netstat', netstat.error)
+    return parseNetstat(netstat.stdout, port)
   }
 
   // -t prints only PIDs; -n and -P skip slow host and port name lookups
-  const result = run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])
-  if (!result.error) return toPids((result.stdout || '').split(/\s+/))
+  const lsof = await run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])
+  // busybox's lsof ignores its options and lists every open file, so output with anything but PIDs in it is not used
+  const incompatible = !lsof.error && !/^[\d\s]*$/.test(lsof.stdout)
+  if (!lsof.error && !incompatible) return toPids(lsof.stdout.split(/\s+/))
 
-  // falls back to ss on linux systems without lsof
-  if (result.error.code === 'ENOENT' && process.platform === 'linux') {
-    const ss = run('ss', ['-ltnp', `sport = :${port}`])
-    if (ss.error) throw lookupError('lsof or ss', ss.error)
-    return toPids([...(ss.stdout || '').matchAll(/pid=(\d+)/g)].map(match => match[1]))
+  // falls back to ss on linux systems without lsof or with an incompatible one
+  if (process.platform === 'linux' && (incompatible || lsof.error.code === 'ENOENT')) {
+    const ss = await run('ss', ['-ltnp', `sport = :${port}`])
+    if (!ss.error) return toPids([...ss.stdout.matchAll(/pid=(\d+)/g)].map(match => match[1]))
+    if (!incompatible) throw lookupError('lsof or ss', ss.error)
   }
 
-  throw lookupError('lsof', result.error)
+  if (incompatible) throw new Error('lsof on this system does not support the options killport needs; please install the full version of lsof')
+  throw lookupError('lsof', lsof.error)
 }
 
 function lookupError (command, cause) {
-  const message = cause.code === 'ENOENT' ? `could not find ${command}; please make sure it is installed` : cause.message
+  let message = cause.message
+  if (cause.code === 'ENOENT') message = `could not find ${command}; please make sure it is installed`
+  else if (cause.killed) message = `${command} timed out after ${LOOKUP_TIMEOUT} ms`
   return new Error(message, { cause })
+}
+
+// whether anything at all is listening on the port, including processes that killport cannot see without elevated privileges. resolves with undefined on systems where this is not checked
+async function isPortInUse (port) {
+  if (process.platform === 'linux') {
+    // the kernel's socket tables list every socket whoever owns it. state 0A is LISTEN and local addresses are hex ip:port
+    for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      const table = await fs.readFile(file, 'utf8').catch(() => '')
+      for (const line of table.split('\n')) {
+        const [, local, , state] = line.trim().split(/\s+/)
+        if (state === '0A' && parseInt(local.split(':')[1], 16) === port) return true
+      }
+    }
+    return false
+  }
+
+  if (process.platform === 'darwin') {
+    // netstat lists every tcp socket whoever owns it. its columns are proto, recv-q, send-q, local address, foreign address and state, and addresses end in .port
+    const { stdout } = await run('netstat', ['-an', '-p', 'tcp'])
+    return stdout.split('\n').some(line => {
+      const parts = line.trim().split(/\s+/)
+      return parts[0].startsWith('tcp') && parts[3]?.endsWith(`.${port}`) && parts.at(-1) === 'LISTEN'
+    })
+  }
 }
 
 // waits until none of the given PIDs are listening on the port and returns the ones still listening when the timeout runs out
@@ -83,7 +128,7 @@ async function waitForRelease (port, pids, timeout) {
   const deadline = Date.now() + timeout
   let remaining = pids
   while (remaining.length > 0) {
-    const listening = findPidsOnPort(port)
+    const listening = await findPidsOnPort(port)
     remaining = remaining.filter(pid => listening.includes(pid))
     if (remaining.length === 0 || Date.now() >= deadline) break
     await sleep(POLL_INTERVAL)
@@ -104,8 +149,10 @@ function signal (pid, name) {
 async function killport (port, { graceful = false, timeout = DEFAULT_TIMEOUT } = {}) {
   const validPort = parsePort(port)
   if (validPort === null) throw new RangeError(`Invalid port number: ${port}`)
+  const validTimeout = parseTimeout(timeout)
+  if (validTimeout === null) throw new RangeError(`Invalid timeout: ${timeout}`)
 
-  const pids = findPidsOnPort(validPort)
+  const pids = await findPidsOnPort(validPort)
   const signalled = []
   const failed = []
   for (const pid of pids) {
@@ -114,10 +161,10 @@ async function killport (port, { graceful = false, timeout = DEFAULT_TIMEOUT } =
     else signalled.push(pid)
   }
 
-  let stillRunning = await waitForRelease(validPort, signalled, timeout)
+  let stillRunning = await waitForRelease(validPort, signalled, validTimeout)
   if (graceful && stillRunning.length > 0) {
     for (const pid of stillRunning) signal(pid, 'SIGKILL')
-    stillRunning = await waitForRelease(validPort, stillRunning, timeout)
+    stillRunning = await waitForRelease(validPort, stillRunning, validTimeout)
   }
 
   return {
@@ -125,7 +172,9 @@ async function killport (port, { graceful = false, timeout = DEFAULT_TIMEOUT } =
     pids,
     killed: signalled.filter(pid => !stillRunning.includes(pid)),
     failed,
-    stillRunning
+    stillRunning,
+    // the port can also be held by a process killport cannot see, such as one owned by another user
+    free: failed.length === 0 && stillRunning.length === 0 && !(await isPortInUse(validPort))
   }
 }
 
@@ -146,8 +195,8 @@ async function runCli (argv) {
     if (arg === '--silent') silent = true
     else if (arg === '--graceful') graceful = true
     else if (arg === '--timeout') {
-      timeout = /^\d+$/.test(argv[i + 1] ?? '') ? Number(argv[++i]) : NaN
-      if (Number.isNaN(timeout)) return usageError('--timeout needs a number of milliseconds.')
+      timeout = parseTimeout(argv[++i])
+      if (timeout === null) return usageError('--timeout needs a number of milliseconds.')
     } else if (arg === '-v' || arg === '-version' || arg === '--version') {
       console.log(pkg.version)
       return 0
@@ -173,7 +222,7 @@ async function runCli (argv) {
     return 1
   }
 
-  if (result.pids.length === 0) {
+  if (result.pids.length === 0 && result.free) {
     log(`No process found listening on port ${port}.`)
     return 0
   }
@@ -181,10 +230,14 @@ async function runCli (argv) {
   for (const { pid, error } of result.failed) {
     logError(`Error killing process ${pid}: ${error.code === 'EPERM' ? 'Permission denied' : error.message}`)
   }
+  // graceful mode waits for the timeout once after SIGTERM and again after SIGKILL
   for (const pid of result.stillRunning) {
-    logError(`Process ${pid} is still listening on port ${port} after waiting ${timeout} ms.`)
+    logError(`Process ${pid} is still listening on port ${port} after waiting ${graceful ? timeout * 2 : timeout} ms.`)
   }
-  return result.failed.length > 0 || result.stillRunning.length > 0 ? 1 : 0
+  if (!result.free && result.failed.length === 0 && result.stillRunning.length === 0) {
+    logError(`Port ${port} is in use, but killport cannot see which process is using it. Try again with elevated privileges, such as with sudo.`)
+  }
+  return result.free ? 0 : 1
 }
 
 // prints a usage error, even in --silent mode
